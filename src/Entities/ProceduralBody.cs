@@ -3,6 +3,20 @@ using Milsim.Core;
 
 namespace Milsim.Entities;
 
+/// <summary>Places on the weapon or kit a hand can be driven to by IK.</summary>
+public enum HandAnchor : byte
+{
+    Grip,
+    Guard,
+    PistolSupport,
+    Magwell,
+    ChargingHandle,
+    BoltHandle,
+    LoadingPort,
+    Pouch,
+    Belt,
+}
+
 /// <summary>A foot locked in world space while planted; it only moves during a swing.</summary>
 public struct Foot
 {
@@ -71,12 +85,52 @@ public sealed class ProceduralBody
     /// <summary>Speed at which the body counts as sprinting (low ready). Set by the controller.</summary>
     public float SprintSpeed = 5.2f;
 
-    // Rifle (M4-like), distances from the butt along the bore.
+    // ------------------------------------------------------------------ weapon geometry + pose (set by the weapon system)
+    // Distances from the butt along the bore (M4 defaults).
     public float RifleLength = 0.84f;
     public float GripDistance = 0.20f;
     public float GuardDistance = 0.48f;
     public float StockHeightAim = 1.42f;
     public float StockHeightLow = 1.30f;
+
+    /// <summary>Magwell position past the grip, along the bore.</summary>
+    public float MagwellOffset = 0.07f;
+
+    /// <summary>Charging handle / cocking lever position relative to the grip (along bore, to the right).</summary>
+    public float ChargeAlong = -0.05f;
+    public float ChargeSide;
+
+    /// <summary>How far the shotgun fore-end slides back when racked.</summary>
+    public float PumpStroke = 0.09f;
+
+    /// <summary>Two-handed pistol (isosceles) instead of a shouldered long gun.</summary>
+    public bool PistolHold;
+
+    /// <summary>0..1 extra low ready (weapon switching). Sprinting adds its own.</summary>
+    public float ForcedLowReady;
+
+    /// <summary>0..1 reload/manipulation posture: weapon off the shoulder, canted in.</summary>
+    public float ReloadPose;
+
+    /// <summary>Metres the weapon is pulled back along the bore because the muzzle is against a wall.</summary>
+    public float Retract;
+
+    /// <summary>0..1 muzzle raised (high ready) because the barrel is jammed against cover.</summary>
+    public float HighReady;
+
+    /// <summary>0..1 fore-end travel (pump) and bolt handle travel (bolt action).</summary>
+    public float PumpTravel;
+    public float BoltTravel;
+
+    /// <summary>Support (left) hand target: a blend from one anchor to another, T in 0..1.</summary>
+    public HandAnchor SupportFrom = HandAnchor.Guard;
+    public HandAnchor SupportTo = HandAnchor.Guard;
+    public float SupportT = 1f;
+
+    /// <summary>Firing (right) hand target.</summary>
+    public HandAnchor RightFrom = HandAnchor.Grip;
+    public HandAnchor RightTo = HandAnchor.Grip;
+    public float RightT = 1f;
 
     // ------------------------------------------------------------------ state
     private bool _initialized;
@@ -91,6 +145,9 @@ public sealed class ProceduralBody
     private Spring _recoil;
     private Spring _recoilYaw;
     private Spring _pelvisHeight;
+    private float2 _chestDir = new(1f, 0f);
+    private float2 _chestRight = new(0f, -1f);
+    private float _drop;
     private float _gaitPhase;
     private bool _gaitClockRunning;
     private float _pelvisGoal;
@@ -119,6 +176,18 @@ public sealed class ProceduralBody
     /// <summary>Unit horizontal direction of the bore.</summary>
     public float2 WeaponDirection;
 
+    /// <summary>Unit 3D bore axis (Z up).</summary>
+    public float3 WeaponAxis = new(1f, 0f, 0f);
+
+    /// <summary>Where the stock meets the shoulder, and the yaw the bore wants (no recoil or ready pose).
+    /// The weapon system raycasts along this to detect the barrel running into walls.</summary>
+    public float2 ShoulderPocket;
+    public float AimBoreYaw;
+
+    /// <summary>Current support-hand target (3D) and the solved left hand height.</summary>
+    public float3 SupportTarget;
+    public float HandLHeight;
+
     public float PelvisYaw;
     public float ChestYaw;
     public float HeadYaw;
@@ -132,8 +201,9 @@ public sealed class ProceduralBody
     /// <summary>Vertical bob / breathing shown as a draw scale on chest and head.</summary>
     public float BodyScale = 1f;
 
-    /// <summary>Total footfalls, for step sounds / dust later.</summary>
+    /// <summary>Total footfalls (step sounds key off changes) and where the last foot landed.</summary>
     public int Footfalls;
+    public float2 LastFootfall;
 
     public float2 MuzzlePoint => MathX.Xy(Muzzle);
 
@@ -378,50 +448,98 @@ public sealed class ProceduralBody
         _recoilYaw.Underdamped(0f, 28f, 0.55f, dt);
 
         var pocket = ShoulderR - cr * 0.06f + cf * 0.05f;
+        ShoulderPocket = pocket;
         var toTarget = aimPoint - pocket;
         // Converge the bore on the cursor; blend back to the body aim for cursors very close to the
         // shoulder (a hard switch there made the rifle snap ~13 degrees).
         var converge = MathX.SmoothStep(MathX.Saturate((toTarget.Length() - 0.45f) / 0.3f));
-        var boreYaw = MathX.LerpAngle(aimYaw, MathX.Angle(toTarget) + sway, converge) + _recoilYaw.X;
-        var weaponYaw = MathX.LerpAngle(boreYaw, ChestYaw + 40f * Deg, ready); // low ready: across the body
-        var pitch = ready * 40f * Deg; // muzzle down; foreshortens the drawn rifle
+        var aimBore = MathX.LerpAngle(aimYaw, MathX.Angle(toTarget) + sway, converge);
+        AimBoreYaw = aimBore;
+        var boreYaw = aimBore + _recoilYaw.X;
+
+        // Low ready from sprinting or a weapon switch; reload cants the weapon in toward the chest;
+        // high ready raises the muzzle when the barrel is jammed against a wall.
+        var lowReady = MathF.Max(ready, MathX.Saturate(ForcedLowReady));
+        var reload = MathX.Saturate(ReloadPose);
+        var high = MathX.Saturate(HighReady) * (1f - lowReady);
+        var weaponYaw = MathX.LerpAngle(boreYaw, ChestYaw + (PistolHold ? 10f : 40f) * Deg, lowReady);
+        weaponYaw += reload * (PistolHold ? 10f : 24f) * Deg;
+        var pitch = lowReady * (PistolHold ? 55f : 40f) * Deg - high * 60f * Deg - reload * 12f * Deg;
         var horizontal = MathX.Dir(weaponYaw);
         WeaponDirection = horizontal;
         var axis = new float3(horizontal * MathF.Cos(pitch), -MathF.Sin(pitch));
 
-        var stockAim = new float3(pocket, StockHeightAim - drop);
-        var stockLow = new float3(Chest + cr * 0.08f, StockHeightLow - drop);
-        var stock = MathX.Lerp(stockAim, stockLow, ready) - axis * _recoil.X;
+        float3 stock;
+        if (PistolHold)
+        {
+            // Isosceles: both arms pushed out, the pistol at arm's length on the centre line.
+            var aimDir = MathX.Dir(aimBore);
+            var stockAim = new float3(Chest + aimDir * 0.42f + cr * 0.02f, 1.40f - drop);
+            var stockLow = new float3(Chest + cf * 0.20f + cr * 0.05f, 1.15f - drop); // compressed ready
+            var stockReload = new float3(Chest + cf * 0.30f, 1.25f - drop);
+            stock = MathX.Lerp(MathX.Lerp(stockAim, stockLow, lowReady), stockReload, reload);
+        }
+        else
+        {
+            var stockAim = new float3(pocket, StockHeightAim - drop);
+            var stockLow = new float3(Chest + cr * 0.08f, StockHeightLow - drop);
+            var stockReload = new float3(Chest + cr * 0.10f + cf * 0.10f, 1.30f - drop); // off the shoulder, tucked in
+            stock = MathX.Lerp(MathX.Lerp(stockAim, stockLow, lowReady), stockReload, reload);
+        }
+
+        stock -= axis * (_recoil.X + MathF.Max(0f, Retract));
 
         // ---------------------------------------------------------------- 7. arms (2.5D IK, the hands win)
         var down = new float3(0f, 0f, -1f);
         var cf3 = new float3(cf, 0f);
         var cr3 = new float3(cr, 0f);
         var lowPole = down + cf3 * 0.2f;
-        var poleR = MathX.Lerp(cr3 * 0.6f - cf3 * 0.2f + down * 0.8f, lowPole, ready); // firing elbow out and down
-        var poleL = MathX.Lerp(cr3 * -0.3f + down, lowPole, ready); // support elbow under the handguard
+        float3 poleR, poleL;
+        if (PistolHold)
+        {
+            poleR = MathX.Lerp(cr3 * 0.5f + down, lowPole, lowReady);
+            poleL = MathX.Lerp(cr3 * -0.5f + down, lowPole, lowReady);
+        }
+        else
+        {
+            poleR = MathX.Lerp(cr3 * 0.6f - cf3 * 0.2f + down * 0.8f, lowPole, lowReady); // firing elbow out and down
+            poleL = MathX.Lerp(cr3 * -0.3f + down, lowPole, lowReady); // support elbow under the handguard
+        }
+
+        // During manipulations the support elbow drops and tucks.
+        poleL = MathX.Lerp(poleL, down - cr3 * 0.2f, reload);
 
         var shoulderL3 = new float3(ShoulderL, ShoulderHeight - drop);
         var shoulderR3 = new float3(ShoulderR, ShoulderHeight - drop);
+        _chestDir = cf;
+        _chestRight = cr;
+        _drop = drop;
 
         SolveArms(stock, axis, shoulderL3, shoulderR3, poleL, poleR, out var handL3, out var handR3, out var elbowL3, out var elbowR3);
 
-        // Support hand out of reach: slide the rifle back toward the body and solve once more.
-        var error = (Guard - handL3).Length();
-        if (error > 1e-3f)
+        // Support hand out of reach of the handguard: slide the weapon back toward the body, re-solve.
+        if (SupportTo == HandAnchor.Guard && SupportT >= 1f)
         {
-            stock -= axis * error;
-            SolveArms(stock, axis, shoulderL3, shoulderR3, poleL, poleR, out handL3, out handR3, out elbowL3, out elbowR3);
+            var error = (SupportTarget - handL3).Length();
+            if (error > 1e-3f)
+            {
+                stock -= axis * error;
+                SolveArms(stock, axis, shoulderL3, shoulderR3, poleL, poleR, out handL3, out handR3, out elbowL3, out elbowR3);
+            }
         }
 
         ElbowL = MathX.Xy(elbowL3);
         ElbowR = MathX.Xy(elbowR3);
         HandL = MathX.Xy(handL3);
         HandR = MathX.Xy(handR3);
+        HandLHeight = handL3.Z;
 
-        // Cheek weld: the head tucks toward the stock line while aiming.
-        var toStock = MathX.Xy(Stock) - Head;
-        Head += MathX.Reject(toStock, horizontal) * (0.35f * (1f - ready));
+        // Cheek weld: the head tucks toward the stock line while aiming a long gun.
+        if (!PistolHold)
+        {
+            var toStock = MathX.Xy(Stock) - Head;
+            Head += MathX.Reject(toStock, horizontal) * (0.35f * (1f - lowReady) * (1f - reload));
+        }
     }
 
     private void SolveArms(
@@ -438,12 +556,55 @@ public sealed class ProceduralBody
     )
     {
         Stock = stock;
+        WeaponAxis = axis;
         Grip = stock + axis * GripDistance;
-        Guard = stock + axis * GuardDistance;
+        Guard = stock + axis * (GuardDistance - MathX.Saturate(PumpTravel) * PumpStroke);
         Muzzle = stock + axis * RifleLength;
 
-        elbowR = TwoBoneIk.Solve(shoulderR, Grip, UpperArm, Forearm, poleR, out handR);
-        elbowL = TwoBoneIk.Solve(shoulderL, Guard, UpperArm, Forearm, poleL, out handL);
+        SupportTarget = BlendAnchors(SupportFrom, SupportTo, SupportT);
+        var rightTarget = BlendAnchors(RightFrom, RightTo, RightT);
+
+        elbowR = TwoBoneIk.Solve(shoulderR, rightTarget, UpperArm, Forearm, poleR, out handR);
+        elbowL = TwoBoneIk.Solve(shoulderL, SupportTarget, UpperArm, Forearm, poleL, out handL);
+    }
+
+    /// <summary>Moves a hand between two anchors along a slight arc (hands lift as they travel).</summary>
+    private float3 BlendAnchors(HandAnchor from, HandAnchor to, float t)
+    {
+        if (from == to || t >= 1f)
+            return AnchorPosition(to);
+
+        var s = MathX.SmoothStep(MathX.Saturate(t));
+        var a = AnchorPosition(from);
+        var b = AnchorPosition(to);
+        var arc = MathF.Sin(MathF.PI * s) * MathF.Min(0.08f, (b - a).Length() * 0.3f);
+        return MathX.Lerp(a, b, s) + new float3(0f, 0f, arc);
+    }
+
+    /// <summary>World position (Z = height) of a hand anchor on the weapon or the soldier's kit.</summary>
+    public float3 AnchorPosition(HandAnchor anchor)
+    {
+        var axis = WeaponAxis;
+        var up = new float3(0f, 0f, 1f);
+        var weaponRight = new float3(axis.Y, -axis.X, 0f);
+        var weaponRightLength = weaponRight.Length();
+        weaponRight = weaponRightLength > 1e-5f ? weaponRight * (1f / weaponRightLength) : new float3(_chestRight, 0f);
+        var chestLeft = new float3(-_chestRight, 0f);
+        var chestFwd = new float3(_chestDir, 0f);
+
+        return anchor switch
+        {
+            HandAnchor.Grip => Grip,
+            HandAnchor.Guard => Guard,
+            HandAnchor.PistolSupport => Grip - weaponRight * 0.035f - axis * 0.005f - up * 0.01f,
+            HandAnchor.Magwell => Stock + axis * (GripDistance + MagwellOffset) - up * 0.07f,
+            HandAnchor.ChargingHandle => Stock + axis * (GripDistance + ChargeAlong) + weaponRight * ChargeSide + up * 0.05f,
+            HandAnchor.BoltHandle => Stock + axis * (GripDistance + 0.05f - MathX.Saturate(BoltTravel) * 0.09f) + weaponRight * 0.07f + up * 0.02f,
+            HandAnchor.LoadingPort => Stock + axis * (GripDistance + 0.12f) - up * 0.06f,
+            HandAnchor.Pouch => new float3(Chest, 1.22f - _drop) + chestFwd * 0.15f + chestLeft * 0.07f,
+            HandAnchor.Belt => new float3(Pelvis, 1.0f - _drop) + chestLeft * 0.17f + chestFwd * 0.04f,
+            _ => Grip,
+        };
     }
 
     private void SolveLeg(float2 hip, ref Foot foot, float side, out float2 knee, out float2 ankle)
@@ -597,6 +758,7 @@ public sealed class ProceduralBody
             foot.Swinging = false;
             foot.PlantedTime = 0f;
             Footfalls++;
+            LastFootfall = foot.Pos;
         }
     }
 

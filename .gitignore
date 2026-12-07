@@ -10,3 +10,7 @@ obj/
 *.suo
 .DS_Store
 Thumbs.db
+
+# Local sound overrides (assets/sounds/override/<SoundId>/*.wav): never committed.
+# Only use sounds you have the rights to; this repo is public.
+assets/sounds/override/

@@ -1,3 +1,4 @@
+using Brutal.Box2DApi;
 using Brutal.Numerics;
 using Milsim.Physics;
 using Milsim.Rendering;
@@ -42,6 +43,23 @@ public sealed class Arena
             CoverObstacle.Create(physics, new float2(-12f, -8f), new float2(2.0f, 0.3f), -35, CoverKind.Concrete),
             CoverObstacle.Create(physics, new float2(14f, -9f), new float2(1.4f, 0.35f), 60, CoverKind.Sandbags),
         ];
+    }
+
+    /// <summary>The cover piece a raycast hit, found by comparing body handles (16 entries).</summary>
+    public bool TryFindObstacle(B2Shape shape, out CoverKind kind)
+    {
+        var body = shape.GetBody();
+        for (var i = 0; i < Obstacles.Length; i++)
+        {
+            if (Obstacles[i].Body == body)
+            {
+                kind = Obstacles[i].Kind;
+                return true;
+            }
+        }
+
+        kind = CoverKind.Concrete;
+        return false;
     }
 
     public void DrawFloor(PrimitiveRenderer r, float2 viewMin, float2 viewMax, float worldPerPixel)

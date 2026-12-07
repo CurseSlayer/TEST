@@ -75,5 +75,20 @@ public sealed class PhysicsWorld : IDisposable
         return result.Hit;
     }
 
+    /// <summary>As <see cref="RayCast(float2, float2, ulong, out float2, out float2, out float)"/>, also returning the shape hit.</summary>
+    public bool RayCast(float2 origin, float2 translation, ulong mask, out float2 point, out float2 normal, out float fraction, out B2Shape shape)
+    {
+        var filter = B2QueryFilter.Default;
+        filter.CategoryBits = CollisionLayers.Projectile;
+        filter.MaskBits = mask;
+
+        var result = World.CastRayClosest(origin, translation, filter);
+        point = result.Point;
+        normal = result.Normal;
+        fraction = result.Fraction;
+        shape = result.ShapeId;
+        return result.Hit;
+    }
+
     public void Dispose() => World.Dispose();
 }

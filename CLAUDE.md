@@ -22,7 +22,7 @@ dotnet run            # opens the 1280x720 "Milsim Prototype" window
 Requires a .NET SDK that can target `net10.0` (10.x or newer), plus the .NET 10 runtime.
 
 Packages are pinned in `MilsimPrototype.csproj`: Core 2026.10.4, Numerics 2026.10.2, Glfw 2026.10.5,
-OpenGl 2026.10.2, Box2D 2026.10.2. These were the latest published versions and match the sample pins.
+OpenGl 2026.10.2, Box2D 2026.10.2, OpenAl 2026.10.3. These were the latest published versions and match the sample pins.
 `AllowUnsafeBlocks` is required (Glad init, Box2D user data).
 
 ## Controls
@@ -30,12 +30,20 @@ OpenGl 2026.10.2, Box2D 2026.10.2. These were the latest published versions and 
 | Input | Action |
 |---|---|
 | W A S D | Move (2.8 m/s; backpedal at 70%) |
-| Left Shift | Sprint (5.2 m/s, low ready). Only when moving toward the aim and not aiming |
+| Left Shift | Sprint (5.2 m/s, low ready, cannot fire). Only when moving toward the aim and not aiming |
 | Left Ctrl / Left Alt | Walk (1.4 m/s) |
-| Right mouse | Aim (1.6 m/s) |
-| Left mouse | Fire (cosmetic tracer and recoil, raycast against cover) |
+| Right mouse | Aim: tighter spread, 1.6 m/s, longer camera lookahead, sight line |
+| Left mouse | Fire |
+| R | Reload (magazine change, or shell-by-shell for the shotgun and bolt action) |
+| B | Toggle semi / auto |
+| 1-6 | M4A1, AK-74M, MP5A3, Glock 17, M870, M24 |
+| F | Weapon light |
+| N | Day / night |
+| P | Post-FX (realism shader pack) on / off |
+| L | Line of sight on / off |
+| H | Help overlay |
 | Mouse wheel | Zoom |
-| Esc | Quit |
+| Esc | Quit (prints the allocation report) |
 
 ## Layout
 
@@ -52,15 +60,36 @@ src/
   Physics/
     PhysicsWorld.cs       B2World owner: zero gravity, static boxes, character circle, CastRayClosest
     CollisionLayers.cs    category/mask bits
+  Audio/
+    AudioSystem.cs        OpenAL device, one AL buffer per variant, 32-voice pool, 2D positional; SoundId enum
+    SoundSynth.cs         procedural foley (mag in/out, charging handle, pump, bolt, casings, impacts, ricochet)
+    WavLoader.cs          PCM WAV -> mono 16-bit (load time only)
+  Weapons/
+    WeaponDef.cs          the six guns: real specs (capacity, rpm, velocity, length) + handling
+    Weapon.cs             rounds/chamber/mode + manipulation timelines that drive the IK hand anchors
+    Loadout.cs            carried weapons, switching, copies the weapon pose onto the rig
+    Ballistics.cs         hitscan with wood penetration, ricochets off concrete, impact effects + sounds
+    WeaponWorldEvents.cs  weapon events -> sounds at the weapon, brass ejection, dropped magazines
+  Effects/
+    EffectsSystem.cs      ring buffers: particles, tracers, decals, falling brass/mags, short-lived lights
   Rendering/
     PrimitiveRenderer.cs  batched triangle renderer (quad, rect, line, circle, ellipse, capsule)
+    BitmapFont.cs         built-in 5x7 pixel font (no font files)
+    Hud.cs                weapon panel, crosshair (spread-sized), status, help
     Palette.cs            colours
+    PostFx/
+      RealismPipeline.cs  "realism shader pack": procedural ground, HDR+MSAA scene, bloom, lighting,
+                          line of sight, ACES, grade, vignette, grain, chromatic aberration (GLSL 410)
+      LineOfSight.cs      shadow-volume extrusion of cover edges from the eye into the LOS mask
+      RenderTarget.cs     texture + FBO (+ MSAA renderbuffer and resolve blit)
+      FullscreenShader.cs fullscreen-triangle pass (gl_VertexID, empty VAO)
+assets/sounds/            CC0 WAVs (see assets/sounds/CREDITS.md); override/ is local-only and git-ignored
   Entities/
     Player.cs             Box2D circle + WASD controller, feeds the rig with interpolated state
     ProceduralBody.cs     the IK soldier: yaw chain, foot planting/stepping, leg + arm IK, rifle frame
     SoldierRenderer.cs    draws a ProceduralBody (shadows, outline pass, fill pass)
     CoverObstacle.cs      static cover box (concrete / sandbags / crate / wall)
-    Arena.cs              range layout, floor grid
+    Arena.cs              range layout, obstacle lookup by Box2D shape, debug floor grid
 ```
 
 Namespaces follow folders: `Milsim`, `Milsim.Core`, `Milsim.Physics`, `Milsim.Rendering`, `Milsim.Entities`.
@@ -125,6 +154,16 @@ roughly 500 lines of swapchain and pipeline setup.
   allocate a delegate thunk unless the delegate is cached in a `static readonly` field.
 - `B2Joint` is a **class**, and every API call that returns a joint allocates. Cache joints.
 
+**OpenAL** (`Brutal.OpenAlApi`, package `Ahwoo.Brutal.OpenAl` 2026.10.3)
+- `Alc.OpenDevice()` returns a `Device` (class, IDisposable) and **throws** `AlcException` when there is no
+  device. `device.CreateContext()` then `context.MakeCurrent()`. Teardown: delete sources and buffers,
+  `Context.MakeCurrent(null)`, dispose the context, dispose the device.
+- `Al.GenBuffers(Span<AlBuffer>)` / `Al.GenSources(Span<AlSource>)` (the `int count` overloads allocate arrays).
+  `buffer.SetData(AlFormat.Mono16, bytes, rate)`. Only **mono** buffers are spatialised.
+- `AlSource` is a struct handle: `.Buffer`, `.Position` (float3), `.Gain`, `.Pitch`, `.ReferenceDistance`,
+  `.RolloffFactor`, `.MaxDistance`, `.State`, `.Play()`, `.Stop()`. None of these allocate.
+- `Al.DistanceModel`, `Al.Listener.Position`, `Al.Listener.Orientation = (at, up)`, `Al.Listener.Gain`.
+
 **Numerics** (`Brutal.Numerics`)
 - Lowercase types `float2/float3/float4/int2/double2/float4x4` have PascalCase **fields** `X/Y/Z/W`.
 - `v.Length()` and `v.LengthSquared()` are **methods**. `float2.Dot`, `float2.Distance`, `float2.Lerp`,
@@ -177,3 +216,13 @@ roughly 500 lines of swapchain and pipeline setup.
    characters → cover → effects → UI.
 8. Keep `dotnet build` at **0 errors, 0 warnings**. Verify API names against `../BRUTAL` before
    using them.
+9. **Assets must be redistributable.** The repo is public, so only commit CC0 / public-domain (or
+   explicitly licensed) files, and record each source in `assets/sounds/CREDITS.md`. Never add audio
+   or art extracted from commercial games. Local-only experiments go in the git-ignored
+   `assets/sounds/override/<SoundId>/`. Missing sounds should be synthesised in `SoundSynth`.
+10. **Weapons are data + timelines.** A manipulation is a timeline in `Weapon` that sets hand anchors
+    (`HandAnchor`) and fires sound and ammo events when the hand gets there. The rig solves the arms by
+    IK, so add new animations as anchor timelines, never as keyframed sprites.
+11. **Post-FX stays allocation-free.** Uniform locations are cached at startup, and render targets are
+    only rebuilt when the framebuffer size changes. Emissive things (tracers, flashes, sparks) use
+    colour values above 1 so they bloom.

@@ -36,6 +36,11 @@ public static class Palette
     public static readonly float4 RifleBody = Hex(0x1E1F1E);
     public static readonly float4 RifleParts = Hex(0x333532);
     public static readonly float4 Optic = Hex(0x4A5A60);
+    public static readonly float4 Lens = Hex(0x6E8C9A);
+    public static readonly float4 Wood = Hex(0x7A4A2A);
+    public static readonly float4 AkMagazine = Hex(0x6B3A22);
+    public static readonly float4 Polymer = Hex(0x2A2A28);
+    public static readonly float4 SniperStock = Hex(0x6F6A4E);
 
     // Effects / UI
     public static readonly float4 AimLine = Hex(0xFFE066, 0.55f);
@@ -43,6 +48,12 @@ public static class Palette
     public static readonly float4 Tracer = Hex(0xFFD27A, 0.9f);
     public static readonly float4 MuzzleFlash = Hex(0xFFF1B0, 0.9f);
     public static readonly float4 Crosshair = Hex(0xF2F2E8, 0.9f);
+    public static readonly float4 HudText = Hex(0xE8E6D8);
+    public static readonly float4 HudDim = Hex(0x9A988C);
+    public static readonly float4 HudAccent = Hex(0xFFC857);
+    public static readonly float4 HudWarn = Hex(0xE0533D);
+    public static readonly float4 HudShadow = Hex(0x000000, 0.65f);
+    public static readonly float4 HudPanel = Hex(0x0E100C, 0.55f);
 
     // Cover
     public static readonly float4 Concrete = Hex(0x8C8C84);

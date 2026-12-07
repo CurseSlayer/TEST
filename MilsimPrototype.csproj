@@ -21,6 +21,13 @@
     <PackageReference Include="Ahwoo.Brutal.Glfw" Version="2026.10.5" />
     <PackageReference Include="Ahwoo.Brutal.OpenGl" Version="2026.10.2" />
     <PackageReference Include="Ahwoo.Brutal.Box2D" Version="2026.10.2" />
+    <PackageReference Include="Ahwoo.Brutal.OpenAl" Version="2026.10.3" />
+  </ItemGroup>
+
+  <!-- CC0 sound assets ship next to the executable. -->
+  <ItemGroup>
+    <None Include="assets/**/*.wav" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="assets/**/*.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
